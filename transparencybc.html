@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TransparencyBC Case Study — Thomas Roy</title>
-    <meta name="description" content="Technical case study of TransparencyBC: architecture and implementation walkthrough of a public-records search tool built with Next.js, Python/Flask search services, Typesense chunk indexing, and PostgreSQL.">
+    <meta name="description" content="Technical case study of TransparencyBC: architecture and implementation walkthrough of a public-records search tool built with Next.js, a Rust search service (Axum, Tantivy), chunk-level indexing, and PostgreSQL.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=Inter:ital,wght@0,300;0,400;0,500;1,300&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -33,8 +33,8 @@
             <p class="section-label reveal">Case Study · Project Architecture</p>
             <h1 class="case-study-title reveal" data-delay="80">TransparencyBC:<br>Architecture &amp; Engineering Walkthrough</h1>
             <p class="case-study-lead reveal" data-delay="140">
-                A technical breakdown of a public-records search platform: decoupling
-                a Python/Flask search API, chunked Typesense indexing, AI-generated document
+                A technical breakdown of a public-records search platform: a decoupled
+                Rust search service on chunk-level Tantivy indexes, AI-generated document
                 summaries, and signed document streaming for British Columbia FOI disclosures.
             </p>
 
@@ -45,7 +45,7 @@
                 </div>
                 <div class="meta-item">
                     <span class="meta-item-label">Architecture</span>
-                    <span class="meta-item-value">Python (Flask) · Typesense · PostgreSQL · Next.js</span>
+                    <span class="meta-item-value">Rust (Axum, Tantivy) · Next.js · PostgreSQL</span>
                 </div>
                 <div class="meta-item">
                     <span class="meta-item-label">Project Status</span>
@@ -100,7 +100,7 @@
                 Researchers and journalists frequently need to locate specific topics or cited statutory exemptions—such as <strong>FOIPPA Section 13</strong> (policy advice), <strong>Section 14</strong> (legal advice), <strong>Section 15</strong> (law enforcement), <strong>Section 21</strong> (third-party business interests), or <strong>Section 22</strong> (personal privacy). Without centralized search, discovering relevant files required manually checking disclosure logs, downloading separate bundles, and reviewing pages by hand.
             </p>
             <p class="case-prose">
-                TransparencyBC was designed to address this workflow: an ingestion and OCR pipeline, a dedicated search API backed by Typesense and PostgreSQL, AI-generated structured document summaries, and a web-based PDF viewer.
+                TransparencyBC was designed to address this workflow: an ingestion and OCR pipeline, a dedicated full-text search service, AI-generated structured document summaries, and a web-based PDF viewer.
             </p>
         </section>
 
@@ -119,21 +119,21 @@
                     <div class="arch-stage">
                         <span class="arch-stage-num">STAGE 01</span>
                         <h4>Ingestion &amp; OCR (Private)</h4>
-                        <p>Scrapers poll disclosure logs, retrieve release packages, and run OCR normalization to extract text and record metadata.</p>
+                        <p>Scrapers poll disclosure logs, retrieve release packages, and run OCR normalization to extract text and record metadata, then export the result as a versioned corpus bundle.</p>
                         <div class="arch-pills">
-                            <span class="arch-pill">Python Scrapers</span>
+                            <span class="arch-pill">Scrapers</span>
                             <span class="arch-pill">OCR Pipeline</span>
-                            <span class="arch-pill">Private Runner</span>
+                            <span class="arch-pill">Corpus Bundles</span>
                         </div>
                     </div>
                     <div class="arch-stage">
                         <span class="arch-stage-num">STAGE 02</span>
                         <h4>Search Service API</h4>
-                        <p>Standalone Flask service (<code>search_service_api</code>) querying Typesense for chunk-level text matching and PostgreSQL for document records and metadata.</p>
+                        <p>Standalone Rust service (Axum) answering queries from two Tantivy indexes: text chunks for passage matching, and one entry per record for titles, summaries, and metadata. It runs in a read-only container.</p>
                         <div class="arch-pills">
-                            <span class="arch-pill">Python / Flask</span>
-                            <span class="arch-pill">Typesense</span>
-                            <span class="arch-pill">PostgreSQL Corpus</span>
+                            <span class="arch-pill">Rust / Axum</span>
+                            <span class="arch-pill">Tantivy</span>
+                            <span class="arch-pill">Read-Only Releases</span>
                         </div>
                     </div>
                     <div class="arch-stage">
@@ -154,8 +154,9 @@
             </p>
             <ul class="project-list" style="margin-bottom: 24px;">
                 <li><strong>Ingestion:</strong> Scrapers collect release packages and record metadata (request number, ministry, date, exemptions cited).</li>
-                <li><strong>Chunking &amp; Indexing:</strong> Document text is segmented into searchable chunks in Typesense (bundle collection and response-package scope) so full-text queries match indexed chunks rather than reading multi-megabyte PDFs at request time.</li>
-                <li><strong>API Proxying:</strong> Next.js backend routes (<code>/api/search</code> and <code>/api/search-preview</code>) forward requests to <code>search_service_api</code>, passing internal authentication headers and isolating backend credentials.</li>
+                <li><strong>Chunking &amp; Indexing:</strong> Document text is segmented into searchable chunks in a Tantivy index, so full-text queries match indexed chunks rather than reading multi-megabyte PDFs at request time.</li>
+                <li><strong>Releases:</strong> Each index build is published as an immutable release. Going live, or rolling back, means changing which release is current.</li>
+                <li><strong>API Proxying:</strong> Next.js backend routes (<code>/api/search</code> and <code>/api/search-preview</code>) forward requests to the search service, passing internal authentication headers and isolating backend credentials.</li>
                 <li><strong>Signed Document Streaming:</strong> Document viewing routes verify access and stream PDF files with time-limited HMAC signatures and <code>no-store</code> cache headers instead of exposing static public storage links.</li>
             </ul>
         </section>
@@ -228,9 +229,9 @@
 
             <div class="decisions-grid">
                 <div class="decision-card">
-                    <h4>1. Decoupled Search API vs. Ingestion Workload</h4>
+                    <h4>1. Decoupled Search Service vs. Ingestion Workload</h4>
                     <p>
-                        <strong>Decision:</strong> Separated <code>search_service_api</code> into an independent Flask service, distinct from scraper and OCR tasks.
+                        <strong>Decision:</strong> Search runs as its own service. Scraping and OCR run on a separate machine and hand over finished corpus bundles; the search service only reads published index releases.
                     </p>
                     <p>
                         <strong>Tradeoff:</strong> Scraper tasks and OCR processing incur heavy CPU and disk I/O. Decoupling search API execution isolates resource contention so background ingestion does not directly tie up web query processes.
@@ -240,7 +241,7 @@
                 <div class="decision-card">
                     <h4>2. Chunk-Based Full-Text Indexing</h4>
                     <p>
-                        <strong>Decision:</strong> Rather than indexing entire 200-page release packages as single monolithic documents, text is split into granular chunks stored in Typesense.
+                        <strong>Decision:</strong> Rather than indexing entire 200-page release packages as single monolithic documents, text is split into granular chunks indexed in Tantivy.
                     </p>
                     <p>
                         <strong>Tradeoff:</strong> Chunked indexing enables snippet highlighting and avoids reading or parsing full PDF files during search queries, keeping index memory usage predictable.
@@ -258,12 +259,32 @@
                 </div>
 
                 <div class="decision-card">
-                    <h4>4. PostgreSQL State Separation</h4>
+                    <h4>4. Immutable Search Releases, Separate User State</h4>
                     <p>
-                        <strong>Decision:</strong> Maintained separate PostgreSQL databases for corpus metadata and user application state.
+                        <strong>Decision:</strong> The document corpus is published as immutable, versioned index releases mounted read-only into the search container; user accounts and application state live in a separate PostgreSQL database.
                     </p>
                     <p>
-                        <strong>Tradeoff:</strong> Avoids SQLite concurrency locking under web queries and isolates schema changes between document corpus records and user account data.
+                        <strong>Tradeoff:</strong> Publishing or rolling back a search release never touches user data, and account schema changes never involve the corpus.
+                    </p>
+                </div>
+
+                <div class="decision-card">
+                    <h4>5. Rust Rewrite Verified Against Production</h4>
+                    <p>
+                        <strong>Decision:</strong> In December 2026 the original Python (Flask) and Typesense search service was replaced by a Rust service built on Axum and Tantivy.
+                    </p>
+                    <p>
+                        <strong>Tradeoff:</strong> A rewrite risks silently changing behaviour the website depends on. Before the switch, 59 real production requests and their responses were captured as golden cases and replayed against the new service, and the previous release stays available for rollback.
+                    </p>
+                </div>
+
+                <div class="decision-card">
+                    <h4>6. Custom Ranking &amp; Query Language</h4>
+                    <p>
+                        <strong>Decision:</strong> Replaced stock relevance scoring with a custom BM25 scorer, phrase and proximity boosts, typo-tolerant matching for rare words, and a per-chunk OCR-quality factor. Added a query language with quoted phrases, exclusions, <code>OR</code> groups, prefixes, <code>NEAR/n</code>, and field zones such as <code>in:summary</code>.
+                    </p>
+                    <p>
+                        <strong>Tradeoff:</strong> Scanned records vary widely in OCR quality, so garbled pages can outrank clean text on raw term counts; scoring OCR quality at index time pushes them down. Anything the parser does not understand is searched as plain words, so a query is never rejected.
                     </p>
                 </div>
             </div>
